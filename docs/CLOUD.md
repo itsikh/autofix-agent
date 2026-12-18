@@ -483,6 +483,7 @@ with `APP_REPO_TOKEN` and needs no SSH key.
 | mylock | GitHub | Bitbucket |
 | medreminder | GitHub | — |
 | myradio | GitHub | Bitbucket |
+| posture | GitHub | — |
 | wakecast | GitHub | — |
 | calcvault | Bitbucket (SSH) | — |
 | cash | Bitbucket (SSH) | — |

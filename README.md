@@ -7,7 +7,12 @@ Runs in **two places at once** — see [docs/CLOUD.md](docs/CLOUD.md):
 | | Where | Interval |
 |---|---|---|
 | Local | your Mac, via `cron` | every 5 min |
-| Cloud | GitHub Actions (free) | hourly |
+| Cloud | GitHub Actions (free) | hourly, plus on new issue (webhook, below) |
+
+A new `autofix` issue doesn't have to wait for the hour: an `issues` webhook on
+each bug repo triggers the cloud run for that one app within seconds. The hourly
+schedule and the Mac cron stay as fallback — see
+[docs/PUSH-WEBHOOKS.md](docs/PUSH-WEBHOOKS.md).
 
 It emails a digest whenever a run actually does something — see
 [docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md).
@@ -85,7 +90,9 @@ CLAUDE_PROMPT_MODE="arg"     # "arg" (-p "...") | "stdin" (pipe)
 CRON_INTERVAL=5              # expected run interval in minutes (used by watchdog)
 ```
 
-That's it — `agent.sh` will discover it on the next run.
+That's it — `agent.sh` will discover it on the next run. For cloud runs and
+push triggering (`CODE_REPO`, keystore secrets, the bug repo's webhook) follow
+the onboarding checklist in [docs/PUSH-WEBHOOKS.md](docs/PUSH-WEBHOOKS.md#onboarding-a-new-app).
 
 ### Escape hatch for custom scripts
 
@@ -123,7 +130,9 @@ autofix-agent/
 ├── setup-cloud.sh      ← provisions a GCE VM (fallback path)
 ├── test-cloud-build.sh ← measures real build memory per app
 ├── docs/
-│   └── CLOUD.md        ← cloud setup, secrets, sizing data
+│   ├── CLOUD.md        ← cloud setup, secrets, sizing data
+│   ├── NOTIFICATIONS.md ← email digest
+│   └── PUSH-WEBHOOKS.md ← issue webhook → instant cloud run
 ├── apps/               ← per-app config files
 │   ├── anova.conf
 │   ├── buddy.conf
@@ -136,6 +145,7 @@ autofix-agent/
 │   ├── mychef.conf
 │   ├── mylock.conf
 │   ├── myradio.conf
+│   ├── posture.conf
 │   ├── sosblocker.conf
 │   ├── triviaapp.conf
 │   └── wakecast.conf
