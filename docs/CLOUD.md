@@ -422,6 +422,11 @@ is driven by three optional conf keys:
 | `KEYSTORE_PATH_KEY` | `storeFile` | The property naming the keystore path. |
 | `KEYSTORE_DEST` | *(leave in place)* | Where the keystore file must land. `{DEST}` and `{HOME}` are expanded. |
 
+Before the clone, `ci/verify-keystore.sh` checks that the keystore opens with the
+store password in the properties secret. It looks for `storePassword`, then
+`RELEASE_STORE_PASSWORD`; an app that uses another name sets
+`KEYSTORE_PASSWORD_KEY` in its conf.
+
 The three mechanisms in use:
 
 - **Most apps** — `keystore.properties` at the project root, path in `storeFile`.

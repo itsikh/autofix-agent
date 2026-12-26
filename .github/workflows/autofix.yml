@@ -301,10 +301,9 @@ jobs:
           printf '%s\n' "$KEYSTORE_PROPERTIES" > "$RUNNER_TEMP/signing/keystore.properties"
           # Fail loudly on a truncated or mis-pasted secret rather than letting the
           # release die later inside packaging with an opaque signing error.
-          if ! keytool -list -keystore "$RUNNER_TEMP/signing/release.jks" \
-               -storepass "$(sed -n 's/^storePassword=//p' "$RUNNER_TEMP/signing/keystore.properties")" \
-               >/dev/null 2>&1; then
-            echo "::error::${APP} keystore did not open — check ${APP}_KEYSTORE_BASE64 and storePassword."
+          if ! ci/verify-keystore.sh "$RUNNER_TEMP/signing/release.jks" \
+               "$RUNNER_TEMP/signing/keystore.properties" "apps/${APP}.conf"; then
+            echo "::error::${APP} keystore check failed — check ${APP}_KEYSTORE_BASE64 and the store password in ${APP}_KEYSTORE_PROPERTIES."
             exit 1
           fi
           echo "Signing keystore installed for ${APP} — releases enabled."
@@ -621,6 +620,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/signing"
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/signing/release.jks"
           printf '%s\n' "$KEYSTORE_PROPERTIES" > "$RUNNER_TEMP/signing/keystore.properties"
+          if ! ci/verify-keystore.sh "$RUNNER_TEMP/signing/release.jks" \
+               "$RUNNER_TEMP/signing/keystore.properties" "apps/${APP}.conf"; then
+            echo "::error::${APP} keystore check failed — check ${APP}_KEYSTORE_BASE64 and the store password in ${APP}_KEYSTORE_PROPERTIES."
+            exit 1
+          fi
           {
             echo "AUTOFIX_KEYSTORE_FILE=$RUNNER_TEMP/signing/release.jks"
             echo "AUTOFIX_KEYSTORE_PROPERTIES=$RUNNER_TEMP/signing/keystore.properties"
