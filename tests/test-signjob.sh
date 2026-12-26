@@ -179,6 +179,11 @@ else
 
     set +e; out=$(sign "$S/good.conf"); rc=$?; set -e
     check "pinned certificate → published" '[[ $rc -eq 0 && "$out" == *"Released v0.0.102"* ]] && [[ "$(head -1 "$FAKE/releases")" == v0.0.102 ]]'
+    if [[ $rc -ne 0 ]]; then   # say why: test key only, nothing secret here
+        echo "  build-tools: $BT"; sed 's/^/  | /' <<<"$out"
+        "$BT/apksigner" sign --ks "$S/t.jks" --ks-pass pass:s3cret-st --out "$S/dbg.apk" "$S/stage/app-release-unsigned.apk" 2>&1 | sed 's/^/  sign| /' || true
+        "$BT/apksigner" verify --print-certs "$S/dbg.apk" 2>&1 | sed 's/^/  certs| /' || true
+    fi
     check "asset is app-release.apk, signed by the pinned key" '[[ "$(cat "$FAKE/asset_v0.0.102")" == app-release.apk ]] && "$BT/apksigner" verify "$FAKE/published_v0.0.102.apk" >/dev/null 2>&1'
     check "pruned to the newest 5" '[[ "$(wc -l < "$FAKE/releases" | tr -d " ")" == 5 ]] && ! grep -qx v0.0.97 "$FAKE/releases"'
     set +e; out=$(sign "$S/good.conf"); rc=$?; set -e
