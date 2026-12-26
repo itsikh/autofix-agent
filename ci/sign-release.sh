@@ -112,8 +112,11 @@ OUT="$WORK/$RELEASE_ASSET_NAME"
 rm -rf "$KS"   # the key is gone before anything is published
 
 certs=$("$APKSIGNER" verify --print-certs "$OUT" 2>/dev/null) || die "apksigner verify failed"
-signers=$(grep -cE '^Signer #[0-9]+ certificate SHA-256 digest:' <<<"$certs" || true)
-digest=$(grep -E '^Signer #1 certificate SHA-256 digest:' <<<"$certs" | awk '{print $NF}' | tr 'A-F' 'a-f' | tr -d ':')
+# build-tools <= 36 prints "Signer #1 certificate SHA-256 digest: …", 37+ prints one
+# "V3.0 Signer: certificate SHA-256 digest: …" per scheme. Every signer line counts:
+# together they must name exactly one certificate.
+digest=$(grep -E 'Signer.*certificate SHA-256 digest:' <<<"$certs" | awk '{print $NF}' | tr 'A-F' 'a-f' | tr -d ':' | sort -u)
+signers=$(grep -c . <<<"$digest" || true)
 want=$(tr 'A-F' 'a-f' <<<"$SIGN_CERT_SHA256" | tr -d ': ')
 [[ "$signers" == "1" && -n "$digest" && "$digest" == "$want" ]] \
     || die "signed APK's certificate is not the pinned one (signers=$signers) — wrong secret?"
