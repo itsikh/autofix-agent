@@ -31,3 +31,5 @@ jobs:
         run: bash tests/test-approval-gate.sh
       - name: test-verify-keystore
         run: bash tests/test-verify-keystore.sh
+      - name: test-signjob
+        run: bash tests/test-signjob.sh

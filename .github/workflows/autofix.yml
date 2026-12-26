@@ -83,6 +83,7 @@ jobs:
     outputs:
       apps: ${{ steps.scan.outputs.apps }}
       count: ${{ steps.scan.outputs.count }}
+      sign_apps: ${{ steps.signjob.outputs.apps }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,6 +126,29 @@ jobs:
           echo "apps=$apps"   >> "$GITHUB_OUTPUT"
           echo "count=$count" >> "$GITHUB_OUTPUT"
           echo "Apps queued for autofix: $apps"
+
+      # RELEASE_MODE="signjob" apps are released by the trusted-build and sign jobs
+      # below, every hour whether or not this run fixed anything (a fix from an
+      # earlier run, or a sign that failed, is picked up the next hour).
+      - name: List signjob apps
+        id: signjob
+        env:
+          AUTOFIX_ONLY_APP: ${{ inputs.app }}
+        run: |
+          apps=$(python3 - <<'PY'
+          import glob, json, os, re
+          only = os.environ.get("AUTOFIX_ONLY_APP") or ""
+          out = []
+          for p in sorted(glob.glob("apps/*.conf")):
+              kv = dict(re.findall(r'^([A-Z_]+)="?([^"\n]*)"?\s*$', open(p).read(), re.M))
+              slug = kv.get("APP_SLUG", "")
+              if kv.get("RELEASE_MODE") == "signjob" and kv.get("ENABLED") != "false" and re.fullmatch(r"[a-z0-9-]+", slug) and (not only or slug == only):
+                  out.append(slug)
+          print(json.dumps(out))
+          PY
+          )
+          echo "apps=$apps" >> "$GITHUB_OUTPUT"
+          echo "signjob apps: $apps"
 
   fix:
     name: Fix ${{ matrix.app }}
@@ -287,6 +311,13 @@ jobs:
           APP: ${{ matrix.app }}
         run: |
           set -euo pipefail
+          # signjob apps: the AI session runs on this runner, so their key never comes
+          # here (it lives in the <app>-signing environment, which only the sign job
+          # can read). worker.sh ignores AUTOFIX_RELEASE_MODE for them.
+          if grep -qE '^RELEASE_MODE="?signjob"?' "apps/${APP}.conf"; then
+            echo "${APP} is released by the trusted-build and sign jobs — no key on this runner."
+            exit 0
+          fi
           if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PROPERTIES:-}" ]; then
             echo "::warning::No signing secrets for ${APP} — it will be fixed but NOT released."
             echo "Set ${APP}_KEYSTORE_BASE64 and ${APP}_KEYSTORE_PROPERTIES to close the loop."
@@ -722,4 +753,179 @@ jobs:
             "${APP} had a fix that was never released. Publishing it: ${verdict}." \
             "$lines" \
             "Full run: ${RUN_URL}" \
+            | bash ci/notify-email.sh "[autofix] ${APP}: ${verdict}"
+
+  # ── signjob releases (calcvault) ────────────────────────────────────────────
+  # Ticket in, release out, without the signing key ever sharing a runner with an
+  # AI session or with app code. docs/CLOUD.md#signjob-releases.
+  #
+  #   trusted-build  fresh runner, no AI fix session, no restored cache. Clones the
+  #                  code, checks everything since the last release (protected paths,
+  #                  binaries, a tool-less AI review), bumps, builds UNSIGNED without
+  #                  running app tests, pushes the bump + tag, uploads the APK.
+  #   sign           fresh runner, the only job that can read the key (secrets of the
+  #                  <app>-signing ENVIRONMENT). Runs no app code: aapt2 / zipalign /
+  #                  apksigner / gh. Refuses any signature but the pinned certificate.
+  trusted-build:
+    name: Trusted build ${{ matrix.app }}
+    needs: [scan, fix]
+    # !cancelled(): runs on quiet hours too (fix skipped), so a fix pushed earlier, or
+    # a release whose signing failed, still ships.
+    if: >-
+      !cancelled()
+      && needs.scan.result == 'success'
+      && needs.scan.outputs.sign_apps != '[]'
+      && needs.scan.outputs.sign_apps != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        app: ${{ fromJSON(needs.scan.outputs.sign_apps) }}
+    env:
+      AUTOFIX_WORKSPACE: ${{ github.workspace }}/_apps
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # Deliberately NO actions/cache restore (Gradle or AI state): the fix job, where
+      # an AI session ran, saves those caches. A planted jar must not reach this build.
+
+      - name: Install Claude CLI
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Configure git identity and Bitbucket SSH
+        env:
+          BITBUCKET_SSH_KEY: ${{ secrets.BITBUCKET_SSH_KEY }}
+        run: |
+          git config --global user.name  'autofix-agent'
+          git config --global user.email 'autofix-agent@users.noreply.github.com'
+          [ -n "${BITBUCKET_SSH_KEY:-}" ] || { echo "::error::BITBUCKET_SSH_KEY is not set"; exit 1; }
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$BITBUCKET_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf 'Host bitbucket.org\n    HostName ssh.bitbucket.org\n    HostKeyAlias bitbucket.org\n' >> ~/.ssh/config
+          ssh-keyscan -t rsa,ed25519 ssh.bitbucket.org 2>/dev/null | sed 's/^ssh\.bitbucket\.org/bitbucket.org/' >> ~/.ssh/known_hosts
+
+      - name: Check, bump and build unsigned
+        id: build
+        env:
+          GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          APP: ${{ matrix.app }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/tb" "$RUNNER_TEMP/logs"
+          rc=0
+          bash ci/trusted-build.sh "apps/${APP}.conf" "$RUNNER_TEMP/tb/stage" \
+            > "$RUNNER_TEMP/logs/${APP}-trusted.log" 2>&1 || rc=$?
+          # Status lines only: this repository is public.
+          grep -E '^\[trusted-build\] |^result=' "$RUNNER_TEMP/logs/${APP}-trusted.log" || echo "(no status lines)"
+          exit $rc
+
+      - name: Upload the unsigned APK for signing
+        if: steps.build.outputs.result == 'staged'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage-${{ matrix.app }}
+          path: ${{ runner.temp }}/tb/stage/
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Email digest
+        if: always() && steps.build.outputs.result != 'nothing'
+        env:
+          APP: ${{ matrix.app }}
+          RESULT: ${{ steps.build.outputs.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          AUTOFIX_MAIL_TO: ${{ secrets.AUTOFIX_MAIL_TO }}
+          AUTOFIX_MAIL_USER: ${{ secrets.AUTOFIX_MAIL_USER }}
+          AUTOFIX_MAIL_PASS: ${{ secrets.AUTOFIX_MAIL_PASS }}
+        run: |
+          case "${RESULT:-}" in
+            staged)   verdict="checked and built; signing next" ;;
+            held)     verdict="release HELD — needs you" ;;
+            deferred) verdict="release deferred (Claude out of quota)" ;;
+            *)        verdict="trusted build FAILED" ;;
+          esac
+          {
+            echo "Trusted build for ${APP}: ${verdict}"
+            echo
+            grep -E '^\[trusted-build\] ' "$RUNNER_TEMP/logs/${APP}-trusted.log" 2>/dev/null || true
+            [ -f "$RUNNER_TEMP/tb/held-reason.txt" ] && { echo; echo "Why:"; cat "$RUNNER_TEMP/tb/held-reason.txt"; }
+            [ -f "$RUNNER_TEMP/tb/build-tail.txt" ] && { echo; echo "Build output (tail):"; cat "$RUNNER_TEMP/tb/build-tail.txt"; }
+            echo
+            echo "Full run: ${RUN_URL}"
+          } | bash ci/notify-email.sh "[autofix] ${APP}: ${verdict}"
+
+  sign:
+    name: Sign and publish ${{ matrix.app }}
+    needs: [scan, trusted-build]
+    if: >-
+      !cancelled()
+      && needs.trusted-build.result == 'success'
+      && needs.scan.outputs.sign_apps != '[]'
+      && needs.scan.outputs.sign_apps != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        app: ${{ fromJSON(needs.scan.outputs.sign_apps) }}
+    # The key lives here and nowhere else in this repository.
+    environment: ${{ matrix.app }}-signing
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+    steps:
+      # Only this repository's own scripts; the app's code is never checked out here.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch the staged APK
+        id: fetch
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: stage-${{ matrix.app }}
+          path: ${{ runner.temp }}/stage
+
+      - name: Sign and publish
+        id: sign
+        if: steps.fetch.outcome == 'success'
+        env:
+          KEYSTORE_BASE64: ${{ secrets[format('{0}_KEYSTORE_BASE64', matrix.app)] }}
+          KEYSTORE_PROPERTIES: ${{ secrets[format('{0}_KEYSTORE_PROPERTIES', matrix.app)] }}
+          GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+          APP: ${{ matrix.app }}
+        run: bash ci/sign-release.sh "apps/${APP}.conf" "$RUNNER_TEMP/stage"
+
+      - name: Email digest
+        if: always() && steps.fetch.outcome == 'success'
+        env:
+          APP: ${{ matrix.app }}
+          OUTCOME: ${{ steps.sign.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          AUTOFIX_MAIL_TO: ${{ secrets.AUTOFIX_MAIL_TO }}
+          AUTOFIX_MAIL_USER: ${{ secrets.AUTOFIX_MAIL_USER }}
+          AUTOFIX_MAIL_PASS: ${{ secrets.AUTOFIX_MAIL_PASS }}
+        run: |
+          tag=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tag"])' "$RUNNER_TEMP/stage/meta.json" 2>/dev/null || echo "?")
+          if [ "$OUTCOME" = "success" ]; then verdict="released ${tag}"; else verdict="signing ${tag} FAILED (retried next hour)"; fi
+          printf '%s\n\n%s\n' "${APP}: ${verdict}" "Full run: ${RUN_URL}" \
             | bash ci/notify-email.sh "[autofix] ${APP}: ${verdict}"

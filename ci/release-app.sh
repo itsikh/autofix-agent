@@ -25,6 +25,12 @@ CONF_FILE="${1:?usage: release-app.sh <apps/*.conf>}"
 source "$CONF_FILE"
 : "${APP_SLUG:?CONF: APP_SLUG is required}"
 : "${BUGS_REPO:?CONF: BUGS_REPO is required}"
+# Never for signjob apps: their key is not on this runner and /release in an AI
+# session is exactly what that mode exists to avoid (ci/trusted-build.sh).
+if [[ "${RELEASE_MODE:-}" == "signjob" ]]; then
+    echo "[release] [$APP_SLUG] RELEASE_MODE=signjob — released by the trusted-build and sign jobs, not here" >&2
+    exit 1
+fi
 
 if [[ -n "${AUTOFIX_WORKSPACE:-}" ]]; then
     PROJECT_DIR="${AUTOFIX_WORKSPACE}/${APP_SLUG}"

@@ -67,7 +67,9 @@ RELEASE_MODE="${RELEASE_MODE:-skill}"
 # Host-level override. CI has no signing keystore, so /release there bumps the
 # version but cannot publish — leaving a version with no matching release.
 # Releases belong on the Mac, where the real keystore lives.
-[[ -n "${AUTOFIX_RELEASE_MODE:-}" ]] && RELEASE_MODE="$AUTOFIX_RELEASE_MODE"
+# Never for signjob: those apps are released only by the trusted jobs, and an override
+# (the workflow's keystore step) must not turn an in-session /release back on.
+[[ -n "${AUTOFIX_RELEASE_MODE:-}" && "$RELEASE_MODE" != "signjob" ]] && RELEASE_MODE="$AUTOFIX_RELEASE_MODE"
 BUILD_TASK="${BUILD_TASK:-assembleDebug}"
 # Non-Gradle apps (e.g. a TypeScript browser extension): a shell command run in
 # PROJECT_DIR that must exit 0 for a fix to count. When set it replaces
@@ -79,6 +81,12 @@ BUILD_CMD="${BUILD_CMD:-}"
 # in-app reporter with an issues-write token) can open issues and add labels
 # themselves, the label alone proves nothing.
 APPROVED_BY="${APPROVED_BY:-}"
+# The isolation an approval gate brings, without the gate: the issue text is fenced as
+# untrusted data, and the fix session and its build get no GitHub token, gh login, git
+# credential helper or SSH (gated_env_init). Always on when APPROVED_BY is set. For apps
+# whose tickets should still start on their own (calcvault: ticket in, release out).
+ISOLATE_AI="${ISOLATE_AI:-}"
+isolated() { [[ -n "$APPROVED_BY" || "$ISOLATE_AI" == "true" ]]; }
 # Cheap toolchain probe for BUILD_CMD apps (e.g. `node -v && npm -v && go version`),
 # the counterpart of the `./gradlew --version` check.
 BUILD_ENV_CHECK_CMD="${BUILD_ENV_CHECK_CMD:-}"
@@ -515,7 +523,9 @@ json.dump(issues, open(sys.argv[1], "w"))
 # ── Prompt Building ───────────────────────────────────────────────────────────
 format_issues_for_prompt() {
     local task_file="$1"
-    GATED="${APPROVED_BY:+1}" run_py "$task_file" '
+    local gated=""
+    isolated && gated=1
+    GATED="$gated" run_py "$task_file" '
 import json, os, re, sys
 with open(sys.argv[1]) as f:
     issues = json.load(f)
@@ -620,7 +630,7 @@ is_env_build_failure() {
 
 # The one place a verification build runs: BUILD_CMD when the conf sets one,
 # otherwise the Gradle task.
-# Gated apps (APPROVED_BY): the fix session and the build that runs its code get no GitHub access.
+# Gated / isolated apps (APPROVED_BY or ISOLATE_AI): the fix session and the build that runs its code get no GitHub access.
 # Defence in depth, not a sandbox: no tokens (including the CI's APP_REPO_TOKEN), an empty gh config,
 # no git credential helper and no SSH. Set once WORK_TMP is known (gated_env_init).
 GATED_ENV=()
@@ -637,13 +647,20 @@ run_build() {
         # Gated apps: the build runs code the fix session wrote (tests, configs), so it
         # gets the same no-GitHub environment as that session.
         local ge=()
-        if [[ -n "$APPROVED_BY" ]]; then
+        if isolated; then
             gated_env_init
             ge=("${GATED_ENV[@]}")
         fi
         (cd "$PROJECT_DIR" && ${ge[@]+"${ge[@]}"} bash -c "$BUILD_CMD") 2>&1
     else
-        (cd "$PROJECT_DIR" && export JAVA_HOME="$JAVA_HOME_PATH" && ./gradlew "$BUILD_TASK") 2>&1
+        # Isolated apps: Gradle runs build logic and code the fix session may have
+        # written, so it gets the same no-credentials environment as that session.
+        local ge=()
+        if isolated; then
+            gated_env_init
+            ge=("${GATED_ENV[@]}")
+        fi
+        (cd "$PROJECT_DIR" && export JAVA_HOME="$JAVA_HOME_PATH" && ${ge[@]+"${ge[@]}"} ./gradlew "$BUILD_TASK") 2>&1
     fi
 }
 build_label() { if [[ -n "$BUILD_CMD" ]]; then echo "BUILD_CMD"; else echo "$BUILD_TASK"; fi; }
@@ -763,10 +780,11 @@ attempt_fix() {
     local claude_tmp
     claude_tmp=$(mktemp)
 
-    # Gated apps: the fix session gets no GitHub access, so text in an issue can't
-    # make it label, comment on or edit issues (which would act as the approver).
+    # Gated / isolated apps: the fix session gets no GitHub access, so text in an issue
+    # can't make it label, comment on or edit issues (which would act as the approver),
+    # nor push anything itself: only this script pushes, after verification.
     AI_CLAUDE_ARGS=() AI_AGENT_ENV=()
-    if [[ -n "$APPROVED_BY" ]]; then
+    if isolated; then
         AI_CLAUDE_ARGS=(--disallowedTools "Bash(gh:*)" "Bash(git push:*)" "WebFetch" "WebSearch")
         # Defence in depth, not a sandbox: an empty gh config (no stored login), no git
         # credential helper and no SSH, so neither gh nor git can reach GitHub as the owner.
@@ -1069,6 +1087,14 @@ completed or one has failed, and then say which."
 
 # ── Release Trigger ───────────────────────────────────────────────────────────
 trigger_release() {
+    if [[ "$RELEASE_MODE" == "signjob" ]]; then
+        # The release is built, checked, signed and published by the workflow's
+        # trusted-build and sign jobs (ci/trusted-build.sh, ci/sign-release.sh): fresh
+        # runners where no AI session ran and, for signing, no app code runs. Nothing
+        # on this machine may hold the signing key — the fix session ran here.
+        log "RELEASE_MODE=signjob: fixes are pushed; the trusted-build and sign jobs release them."
+        return
+    fi
     if [[ "$RELEASE_MODE" == "manual" ]]; then
         # Releases for this app are made by a person (its docs/RELEASE.md); the
         # fix is pushed and the issue closed, nothing is published here.

@@ -85,12 +85,15 @@ for conf in "$AGENT_DIR/apps"/*.conf; do
     (
         # Subshell per app: confs are sourced, and one app's variables must not
         # leak into the next. Values needed after this block go through row().
-        unset APP_SLUG PROJECT_DIR PROJECT_DIR_CLOUD BUGS_REPO ENABLED CODE_REPO MAIN_BRANCH
+        unset APP_SLUG PROJECT_DIR PROJECT_DIR_CLOUD BUGS_REPO ENABLED CODE_REPO MAIN_BRANCH RELEASE_MODE
         # shellcheck disable=SC1090
         source "$conf"
 
         [[ -n "$ONLY_APP" && "${APP_SLUG:-}" != "$ONLY_APP" ]] && exit 0
         [[ "${ENABLED:-true}" == "false" ]] && exit 0
+        # signjob apps are released by the workflow's trusted-build / sign jobs every
+        # hour; the cloud's drift-release (/release with a key) must never touch them.
+        [[ "$REMOTE" == "true" && "${RELEASE_MODE:-}" == "signjob" ]] && exit 0
         [[ -z "${APP_SLUG:-}" || -z "${BUGS_REPO:-}" ]] && exit 0
 
         # Same resolution order as worker.sh, so this reports on whatever tree

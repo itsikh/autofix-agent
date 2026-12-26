@@ -452,6 +452,43 @@ Each key was verified against its app's published APK before being uploaded, by
 comparing the keystore's certificate fingerprint to the signer of the release on
 GitHub. A mismatch there would mean shipping updates nobody can install.
 
+### signjob releases
+
+<a name="signjob-releases"></a>For an app where a bad release can read every
+secret its user has (calcvault, a password vault), the key must never share a
+runner with an AI session or with code an AI session wrote. `RELEASE_MODE="signjob"`
+keeps "ticket in, release out" while splitting the release across three jobs:
+
+| Job | Runs | Has | Never has |
+|---|---|---|---|
+| `fix` | the AI fix session (`ISOLATE_AI`: fenced issue text, no gh / git credentials / SSH in the session), the app's tests | AI and repo tokens | the signing key |
+| `trusted-build` | `ci/trusted-build.sh`: fresh clone, no restored cache. Releases only if an `autofix:` commit exists since the last release. Holds (mail, no release) if anything since then touches `PROTECTED_PATHS`, adds a non-image binary, is too big, or fails a **tool-less** Claude review of the whole diff (run in an empty folder: no CLAUDE.md, no project settings). Then bumps, builds **unsigned** without running app tests, pushes bump + tag, uploads the APK. | Bitbucket key, repo token, Claude | the signing key, any cache the fix job wrote |
+| `sign` | `ci/sign-release.sh`: aapt2 / zipalign / apksigner / gh only — no app code. Checks package, version and "newer than latest" before decoding the key; after signing, refuses any certificate but `SIGN_CERT_SHA256`; publishes and prunes to 5. | the key, from the **`<app>-signing` environment** | app code, AI |
+
+Why the checks live in `trusted-build` and not after the fix in `fix`: once an AI
+session with shell access ran on a runner, everything later on that runner is
+untrusted — it could edit `worker.sh` on disk, swap the built APK, or plant a jar
+in the Gradle cache that the fix job saves.
+
+Setup (once per signjob app):
+
+1. Settings → Environments → New environment `<app>-signing`. Deployment branches:
+   `main` only. No reviewers (that would stop the automatic release).
+2. Add `<APP>_KEYSTORE_BASE64` and `<APP>_KEYSTORE_PROPERTIES` as **environment**
+   secrets there, and delete the repository secrets of the same name (otherwise
+   every job, `fix` included, can still read them).
+3. In the conf: `RELEASE_MODE="signjob"`, `ISOLATE_AI="true"`, `MAC_SKIP="true"`,
+   `SIGN_PACKAGE`, `SIGN_CERT_SHA256` (from `apksigner verify --print-certs` on the
+   latest published APK), `PROTECTED_PATHS`.
+4. The app's release build must produce an unsigned APK when `keystore.properties`
+   is absent (calcvault: `signingConfig = if (exists) release else null`).
+
+Residual risks, accepted: the review is an AI and can be fooled; whoever can push
+to this repository's `main` can change the workflow and so reach the environment;
+the Bitbucket key on the `fix` runner is readable by the AI session (isolation is
+not a sandbox), so code pushed outside the worker is caught only by the
+`trusted-build` checks, which cover every commit since the last release.
+
 ---
 
 ## Registering an app for cloud runs
@@ -476,6 +513,7 @@ with `APP_REPO_TOKEN` and needs no SSH key.
 | `CODE_REPO_MIRROR` | Optional second push target. |
 | `ENABLED="false"` | Skip this app everywhere — local *and* cloud. |
 | `CLOUD_SKIP="true"` | Skip on non-Mac hosts only. |
+| `MAC_SKIP="true"` | Skip on the Mac only (cloud-only apps, e.g. signjob). |
 
 ### Currently registered
 
