@@ -85,13 +85,13 @@ jobs:
       count: ${{ steps.scan.outputs.count }}
       sign_apps: ${{ steps.signjob.outputs.apps }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       # Read-only here: whether Claude is blocked (see "Save AI provider state").
       - name: Restore AI provider state
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.autofix-agent-state
           key: autofix-ai-state-${{ github.run_id }}-${{ github.run_attempt }}-scan
@@ -100,8 +100,9 @@ jobs:
       - name: Find apps with open autofix issues
         id: scan
         env:
-          # Needs Issues: read on the bug repos. Same token as the fix job.
-          GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+          # Needs Issues: read on the bug repos. SCAN_TOKEN: a read-only token over every
+          # app's repo, for when calcvault has its own APP_REPO_TOKEN (docs/CLOUD.md).
+          GH_TOKEN: ${{ secrets.SCAN_TOKEN || secrets.APP_REPO_TOKEN }}
           AUTOFIX_ONLY_APP: ${{ inputs.app }}
           HAVE_FREEBUFF: ${{ secrets.FREEBUFF_CREDENTIALS != '' || secrets.CODEBUFF_API_KEY != '' }}
         run: |
@@ -155,6 +156,10 @@ jobs:
     needs: scan
     if: needs.scan.outputs.count != '0'
     runs-on: ubuntu-latest
+    # Secrets of this environment replace the repository's of the same name: calcvault's
+    # own BITBUCKET_SSH_KEY and APP_REPO_TOKEN, which no other app's job can then read
+    # (docs/CLOUD.md#signjob-releases). Not set up yet = the shared ones are used.
+    environment: ${{ matrix.app == 'calcvault' && 'calcvault-code' || '' }}
     # Was 90, which covered a fix and a debug build. A run now also verifies a
     # baseline build and, where signing material exists, runs /release with
     # testReleaseUnitTest + assembleRelease on top. mylock's cold debug build
@@ -176,21 +181,21 @@ jobs:
       # only place that knows whether this app can actually sign a release. A
       # job-level value would shadow that decision.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
 
       - name: Cache Gradle
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.gradle/caches
@@ -201,7 +206,7 @@ jobs:
             gradle-${{ runner.os }}-
 
       - name: Install Claude CLI
-        run: npm install -g @anthropic-ai/claude-code
+        run: bash ci/install-claude.sh
 
       - name: Install Freebuff (fallback while Claude is out of quota)
         env:
@@ -242,7 +247,7 @@ jobs:
       # or every hourly run would rediscover the limit. Only timestamps are stored.
       # Unique save key per job; restore picks the newest under the prefix.
       - name: Restore AI provider state
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.autofix-agent-state
           key: autofix-ai-state-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}
@@ -415,7 +420,7 @@ jobs:
 
       - name: Save AI provider state
         if: always() && steps.state_after.outputs.changed == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.autofix-agent-state
           key: autofix-ai-state-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.app }}
@@ -506,12 +511,12 @@ jobs:
     outputs:
       apps: ${{ steps.drift.outputs.apps }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       - name: Restore AI provider state
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.autofix-agent-state
           key: autofix-ai-state-${{ github.run_id }}-${{ github.run_attempt }}-drift-scan
@@ -520,7 +525,7 @@ jobs:
       - name: Check release drift
         id: drift
         env:
-          GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.SCAN_TOKEN || secrets.APP_REPO_TOKEN }}
         run: |
           # --remote: answers this from the GitHub API instead of cloning nine
           # Android repos every hour. Exit 1 means drift, 2 means some app could
@@ -579,21 +584,21 @@ jobs:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
 
       - name: Cache Gradle
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.gradle/caches
@@ -604,7 +609,7 @@ jobs:
             gradle-${{ runner.os }}-
 
       - name: Install Claude CLI
-        run: npm install -g @anthropic-ai/claude-code
+        run: bash ci/install-claude.sh
 
       - name: Configure git identity and credentials
         env:
@@ -680,7 +685,7 @@ jobs:
         run: bash ci/clone-app.sh "apps/${APP}.conf"
 
       - name: Restore AI provider state
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.autofix-agent-state
           key: autofix-ai-state-${{ github.run_id }}-${{ github.run_attempt }}-release-${{ matrix.app }}
@@ -722,7 +727,7 @@ jobs:
 
       - name: Save AI provider state
         if: always() && steps.state_after.outputs.changed == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.autofix-agent-state
           key: autofix-ai-state-${{ github.run_id }}-${{ github.run_attempt }}-release-${{ matrix.app }}
@@ -777,6 +782,16 @@ jobs:
       && needs.scan.outputs.sign_apps != '[]'
       && needs.scan.outputs.sign_apps != ''
     runs-on: ubuntu-latest
+    # Secrets of this environment replace the repository's of the same name: calcvault's
+    # own BITBUCKET_SSH_KEY and APP_REPO_TOKEN, which no other app's job can then read
+    # (docs/CLOUD.md#signjob-releases). Not set up yet = the shared ones are used.
+    environment: ${{ matrix.app }}-code
+    # What the sign job acts on. With several signjob apps the last one staged wins; the
+    # others are built again the next hour.
+    outputs:
+      app: ${{ steps.stage.outputs.app }}
+      stage_sha256: ${{ steps.stage.outputs.stage_sha256 }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -788,16 +803,16 @@ jobs:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
 
@@ -805,7 +820,7 @@ jobs:
       # an AI session ran, saves those caches. A planted jar must not reach this build.
 
       - name: Install Claude CLI
-        run: npm install -g @anthropic-ai/claude-code
+        run: bash ci/install-claude.sh
 
       - name: Configure git identity and Bitbucket SSH
         env:
@@ -838,13 +853,24 @@ jobs:
           exit $rc
 
       - name: Upload the unsigned APK for signing
+        id: upload
         if: steps.build.outputs.result == 'staged'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: stage-${{ matrix.app }}
+          name: stage-${{ matrix.app }}-${{ steps.build.outputs.stage_sha256 }}
           path: ${{ runner.temp }}/tb/stage/
           retention-days: 1
           if-no-files-found: error
+
+      - name: Report the stage to the sign job
+        id: stage
+        if: steps.build.outputs.result == 'staged'
+        env:
+          APP: ${{ matrix.app }}
+          HASH: ${{ steps.build.outputs.stage_sha256 }}
+        run: |
+          echo "app=$APP" >> "$GITHUB_OUTPUT"
+          echo "stage_sha256=$HASH" >> "$GITHUB_OUTPUT"
 
       - name: Email digest
         if: always() && steps.build.outputs.result != 'nothing'
@@ -874,41 +900,43 @@ jobs:
 
   sign:
     name: Sign and publish ${{ matrix.app }}
-    needs: [scan, trusted-build]
+    needs: trusted-build
+    # Only when the trusted-build job staged something, and then only exactly that:
+    # its job outputs cannot be written by any other job (an artifact can).
     if: >-
       !cancelled()
       && needs.trusted-build.result == 'success'
-      && needs.scan.outputs.sign_apps != '[]'
-      && needs.scan.outputs.sign_apps != ''
+      && needs.trusted-build.outputs.app != ''
+      && needs.trusted-build.outputs.stage_sha256 != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        app: ${{ fromJSON(needs.scan.outputs.sign_apps) }}
+        app: ["${{ needs.trusted-build.outputs.app }}"]
     # The key lives here and nowhere else in this repository.
     environment: ${{ matrix.app }}-signing
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
     steps:
       # Only this repository's own scripts; the app's code is never checked out here.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       - name: Fetch the staged APK
         id: fetch
-        continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: stage-${{ matrix.app }}
+          artifact-ids: ${{ needs.trusted-build.outputs.artifact_id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/stage
 
       - name: Sign and publish
         id: sign
-        if: steps.fetch.outcome == 'success'
         env:
+          STAGE_SHA256: ${{ needs.trusted-build.outputs.stage_sha256 }}
           KEYSTORE_BASE64: ${{ secrets[format('{0}_KEYSTORE_BASE64', matrix.app)] }}
           KEYSTORE_PROPERTIES: ${{ secrets[format('{0}_KEYSTORE_PROPERTIES', matrix.app)] }}
           GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
@@ -916,7 +944,7 @@ jobs:
         run: bash ci/sign-release.sh "apps/${APP}.conf" "$RUNNER_TEMP/stage"
 
       - name: Email digest
-        if: always() && steps.fetch.outcome == 'success'
+        if: always()
         env:
           APP: ${{ matrix.app }}
           OUTCOME: ${{ steps.sign.outcome }}

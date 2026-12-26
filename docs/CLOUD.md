@@ -462,8 +462,8 @@ keeps "ticket in, release out" while splitting the release across three jobs:
 | Job | Runs | Has | Never has |
 |---|---|---|---|
 | `fix` | the AI fix session (`ISOLATE_AI`: fenced issue text, no gh / git credentials / SSH in the session), the app's tests | AI and repo tokens | the signing key |
-| `trusted-build` | `ci/trusted-build.sh`: fresh clone, no restored cache. Releases only if an `autofix:` commit exists since the last release. Holds (mail, no release) if anything since then touches `PROTECTED_PATHS`, adds a non-image binary, is too big, or fails a **tool-less** Claude review of the whole diff (run in an empty folder: no CLAUDE.md, no project settings). Then bumps, builds **unsigned** without running app tests, pushes bump + tag, uploads the APK. | Bitbucket key, repo token, Claude | the signing key, any cache the fix job wrote |
-| `sign` | `ci/sign-release.sh`: aapt2 / zipalign / apksigner / gh only — no app code. Checks package, version and "newer than latest" before decoding the key; after signing, refuses any certificate but `SIGN_CERT_SHA256`; publishes and prunes to 5. | the key, from the **`<app>-signing` environment** | app code, AI |
+| `trusted-build` | `ci/trusted-build.sh`: fresh clone, no restored cache. Starts from **the commit recorded in the last published APK** (read after its certificate matched the pin), never from a tag. Releases only if an `autofix:` commit exists since then. Holds (mail, no release) if anything since then is outside `ALLOWED_PATHS_RE`, touches `PROTECTED_PATHS`, is a symlink / submodule / non-image binary, changes more of the version file than the two numbers, contains text-reversing characters, is too big, or fails a **tool-less** Claude review of the whole diff (run in an empty folder: no CLAUDE.md, no project settings). Then bumps, builds **unsigned** without app tests and without this job's tokens in the environment, pushes bump + tag, uploads the APK and reports its hash as a **job output**. | Bitbucket key, repo token, Claude | the signing key, any cache the fix job wrote |
+| `sign` | `ci/sign-release.sh`: aapt2 / zipalign / apksigner / gh only — no app code. Runs only when `trusted-build` reported a stage, and refuses any file set whose hash is not the reported one. Checks package, version and "newer than latest" before decoding the key; after signing, refuses any certificate but `SIGN_CERT_SHA256`; publishes and prunes to 5. | the key, from the **`<app>-signing` environment** | app code, AI |
 
 Why the checks live in `trusted-build` and not after the fix in `fix`: once an AI
 session with shell access ran on a runner, everything later on that runner is
@@ -479,15 +479,42 @@ Setup (once per signjob app):
    every job, `fix` included, can still read them).
 3. In the conf: `RELEASE_MODE="signjob"`, `ISOLATE_AI="true"`, `MAC_SKIP="true"`,
    `SIGN_PACKAGE`, `SIGN_CERT_SHA256` (from `apksigner verify --print-certs` on the
-   latest published APK), `PROTECTED_PATHS`.
+   latest published APK), `PROTECTED_PATHS`, `ALLOWED_PATHS_RE`.
 4. The app's release build must produce an unsigned APK when `keystore.properties`
    is absent (calcvault: `signingConfig = if (exists) release else null`).
 
-Residual risks, accepted: the review is an AI and can be fooled; whoever can push
-to this repository's `main` can change the workflow and so reach the environment;
-the Bitbucket key on the `fix` runner is readable by the AI session (isolation is
-not a sandbox), so code pushed outside the worker is caught only by the
-`trusted-build` checks, which cover every commit since the last release.
+5. Recommended: credentials no other app's job can read. The workflow already runs
+   calcvault's `fix` and `trusted-build` jobs in the environment `calcvault-code`
+   (GitHub creates it empty on first use); a secret there replaces the repository
+   secret of the same name.
+   a. Bitbucket: the shared SSH key belongs to an account, so it opens every repo that
+      account can write. Create a second Bitbucket user with write access to
+      calc-vault only, and put its private key in `calcvault-code` as
+      `BITBUCKET_SSH_KEY`. The shared key must then belong to a user that cannot
+      write calc-vault (a third user with only the other apps' repos).
+   b. GitHub: a fine-grained token for `itsikh/calc-vault` only (Issues and Contents:
+      read and write) in `calcvault-code` **and** `calcvault-signing` as
+      `APP_REPO_TOKEN`. Add a read-only token (Issues, Contents, Metadata) over all
+      app repos as the repository secret `SCAN_TOKEN`; then take calc-vault out of
+      the shared `APP_REPO_TOKEN`.
+   c. No token in this repository may have write access to `itsikh/autofix-agent`:
+      whoever can push to its `main` can change the workflow and reach the key.
+6. Branch rules worth having: `itsikh/autofix-agent` main: no force pushes, no
+   deletion. Bitbucket calc-vault: no history rewrite on `main`.
+
+Tools are pinned: actions by commit, the Claude CLI by version and integrity hash
+(`ci/claude/package-lock.json`, installed by `ci/install-claude.sh`).
+
+Every other app runs with `ISOLATE_AI` on as well (the default since the second
+review of 2026-12-26): fenced issue text and no credentials in the fix session.
+`ISOLATE_AI="false"` in a conf turns it off.
+
+Residual risks, accepted: the review is an AI and can be fooled, for changes inside
+the allowed paths; whoever can push to this repository's `main` can change the
+workflow and so reach the environment; isolation is not a sandbox, so until step 5 is
+done an AI session of any app can read the shared Bitbucket key and push to
+calc-vault. Such a push is caught by the `trusted-build` checks above, which cover
+every commit since the last signed release; it cannot move their starting point.
 
 ---
 

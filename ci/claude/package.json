@@ -1,0 +1,6 @@
+{
+  "name": "autofix-claude-cli",
+  "private": true,
+  "description": "Pins the Claude CLI (version and integrity) the workflow installs. Update: npm install --package-lock-only --ignore-scripts @anthropic-ai/claude-code@<version>",
+  "dependencies": { "@anthropic-ai/claude-code": "2.1.352" }
+}
