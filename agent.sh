@@ -81,6 +81,7 @@ for conf in "$AGENT_DIR/apps"/*.conf; do
     BUGS_REPO_V=$(grep -E '^BUGS_REPO=' "$conf" | head -1 | cut -d= -f2- | tr -d '"')
     CUSTOM_V=$(grep -E '^CUSTOM_SCRIPT=' "$conf" | head -1 | cut -d= -f2- | tr -d '"')
     CLOUD_SKIP_V=$(grep -E '^CLOUD_SKIP=' "$conf" | head -1 | cut -d= -f2- | tr -d '"')
+    MAC_SKIP_V=$(grep -E '^MAC_SKIP=' "$conf" | head -1 | cut -d= -f2- | tr -d '"')
     ENABLED_V=$(grep -E '^ENABLED=' "$conf" | head -1 | cut -d= -f2- | tr -d '"')
 
     # Registered but switched off — stays in apps/ so its config isn't lost.
@@ -91,6 +92,13 @@ for conf in "$AGENT_DIR/apps"/*.conf; do
 
     # --app <slug> / AUTOFIX_ONLY_APP restricts the run to a single app.
     if [[ -n "${AUTOFIX_ONLY_APP:-}" && "$APP_SLUG_V" != "${AUTOFIX_ONLY_APP}" ]]; then
+        continue
+    fi
+
+    # The reverse: cloud-only apps (signjob releases need the workflow's trusted
+    # jobs, and an AI session on the Mac shares an account with other signing keys).
+    if [[ "$(uname)" == "Darwin" && "$MAC_SKIP_V" == "true" ]]; then
+        log "${APP_SLUG_V:-$(basename "$conf" .conf)}: MAC_SKIP=true — runs in the cloud only"
         continue
     fi
 
