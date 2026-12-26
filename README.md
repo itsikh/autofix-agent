@@ -239,7 +239,7 @@ the code the agent writes, which the verification build then runs as the
 runner, as it does Claude's.
 Disable with `AUTOFIX_FALLBACK=none` (or, in CI, by not setting the Freebuff
 secret). Details, secrets and the switch-back: [docs/CLOUD.md](docs/CLOUD.md#freebuff-fallback).
-Tests: `bash tests/test-ai-fallback.sh`, `bash tests/test-worker-noai.sh` and `bash tests/test-approval-gate.sh` (also run by `.github/workflows/tests.yml` on `feature/**` pushes; no secrets).
+Tests: `bash tests/test-ai-fallback.sh`, `bash tests/test-worker-noai.sh`, `bash tests/test-approval-gate.sh` and `bash tests/test-verify-keystore.sh` (also run by `.github/workflows/tests.yml` on `feature/**` pushes; no secrets).
 
 ## Logs
 

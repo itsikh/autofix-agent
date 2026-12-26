@@ -29,3 +29,5 @@ jobs:
         run: bash tests/test-worker-noai.sh
       - name: test-approval-gate
         run: bash tests/test-approval-gate.sh
+      - name: test-verify-keystore
+        run: bash tests/test-verify-keystore.sh
