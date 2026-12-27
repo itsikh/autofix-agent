@@ -176,6 +176,8 @@ check "meta.json is v0.0.102 / 102" 'python3 -c "import json,sys; m=json.load(op
 check "stage hash reported to the sign job" '[[ "$(sed -n "s/^stage_sha256=//p" "$GITHUB_OUTPUT")" == "$(APKSIGNER=x; source "$ROOT/lib/apk-trust.sh"; stage_sha256 "$STAGE")" ]]'
 check "the build saw no tokens" '! grep -qE "tok-gh|tok-claude|^GITHUB_OUTPUT=" "$FAKE/build_env"'
 check "notes name the issue, nothing else from commits" 'grep -q "#81" "$STAGE/notes.md" && ! grep -q "IGNORE" "$STAGE/notes.md"'
+check "summary for the reviewer: version and issue, no file names (public page)" 'grep -q "v0.0.102" "$T/out/summary.md" && grep -q "#81" "$T/out/summary.md" && ! grep -q "\.kt" "$T/out/summary.md" && ! grep -q "IGNORE" "$T/out/summary.md"'
+check "changed file names are kept for the mail" '[[ -s "$T/out/changed-files.txt" ]]'
 check "bump commit and tag pushed" 'git -C "$ORIGIN" rev-parse -q --verify refs/tags/v0.0.102 >/dev/null && git -C "$ORIGIN" log -1 --format=%s main | grep -q "Release v0.0.102 (build 102)"'
 
 out=$(tb); check "tagged but unpublished → same version again (resume)" '[[ "$out" == *"result=staged"* && "$out" == *"building it again"* ]] && grep -q "\"v0.0.102\"" "$STAGE/meta.json"'
