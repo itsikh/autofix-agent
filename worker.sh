@@ -83,10 +83,13 @@ BUILD_CMD="${BUILD_CMD:-}"
 APPROVED_BY="${APPROVED_BY:-}"
 # The isolation an approval gate brings, without the gate: the issue text is fenced as
 # untrusted data, and the fix session and its build get no GitHub token, gh login, git
-# credential helper or SSH (gated_env_init). Always on when APPROVED_BY is set. For apps
-# whose tickets should still start on their own (calcvault: ticket in, release out).
-ISOLATE_AI="${ISOLATE_AI:-}"
-isolated() { [[ -n "$APPROVED_BY" || "$ISOLATE_AI" == "true" ]]; }
+# credential helper or SSH (gated_env_init). On for every app since the second review of
+# 2026-12-26 (H5): the apps share one repo token and one Bitbucket key, so a ticket for
+# any of them could otherwise reach the others. Tickets still start on their own, and
+# only worker.sh pushes. ISOLATE_AI="false" in a conf turns it off, except for apps
+# with an approval gate.
+ISOLATE_AI="${ISOLATE_AI:-true}"
+isolated() { [[ -n "$APPROVED_BY" || "$ISOLATE_AI" != "false" ]]; }
 # Cheap toolchain probe for BUILD_CMD apps (e.g. `node -v && npm -v && go version`),
 # the counterpart of the `./gradlew --version` check.
 BUILD_ENV_CHECK_CMD="${BUILD_ENV_CHECK_CMD:-}"
@@ -880,7 +883,7 @@ protected_untouched() {
         return 1
     fi
     # shellcheck disable=SC2086
-    if ! touched=$( { git diff --name-only "$base" -- $PROTECTED_PATHS && git status --porcelain -- $PROTECTED_PATHS | awk '{print $NF}'; } 2>/dev/null); then
+    if ! touched=$( { git diff --name-only --no-renames "$base" -- $PROTECTED_PATHS && git status --porcelain -- $PROTECTED_PATHS | awk '{print $NF}'; } 2>/dev/null); then
         log_error "Could not check protected paths — rejected."
         return 1
     fi

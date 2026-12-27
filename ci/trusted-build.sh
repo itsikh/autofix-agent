@@ -13,8 +13,9 @@ set -uo pipefail
 #                  built APK, or seeded the Gradle cache.
 #   trusted-build  THIS SCRIPT. Clones the code fresh (no cache restored), decides
 #                  whether there is anything to release, checks everything that
-#                  would ship since the last release (protected paths, binaries, an
-#                  AI review with no tools), bumps the version, builds an UNSIGNED
+#                  would ship since the last release (allowed / protected paths, file
+#                  modes, binaries, an AI review with no tools), bumps the version,
+#                  builds an UNSIGNED
 #                  APK without running the app's tests, pushes the bump + tag, and
 #                  stages the APK for signing.
 #   sign           ci/sign-release.sh. Holds the signing key (a GitHub environment
@@ -31,8 +32,14 @@ set -uo pipefail
 #            <stage-dir>/../held-reason.txt (mailed, never printed: public log)
 #   deferred Claude is out of quota; the next run tries again
 # Exit 0 for all four; non-zero = the check itself failed (nothing staged).
+# With "staged", $GITHUB_OUTPUT also gets stage_sha256: the sign job signs nothing else.
 #
-# Test hooks: TB_GRADLE_CMD (the build), AAPT2, AUTOFIX_CLAUDE_BIN, TB_SKIP_CLONE.
+# What "since the last release" means (security review 2 of 2026-12-26, H3): NOT the
+# code repo's tag, which anyone with the push key can move. The start is the commit
+# recorded inside the last PUBLISHED APK, read only after its certificate matched
+# SIGN_CERT_SHA256 — forging it takes the signing key.
+#
+# Test hooks: TB_GRADLE_CMD (the build), AAPT2, APKSIGNER, AUTOFIX_CLAUDE_BIN, TB_SKIP_CLONE.
 ###############################################################################
 
 CONF_FILE="${1:?usage: trusted-build.sh <apps/*.conf> <stage-dir>}"
@@ -46,9 +53,12 @@ source "$CONF_FILE"
 : "${BUGS_REPO:?CONF: BUGS_REPO is required}"
 : "${CODE_REPO:?CONF: CODE_REPO is required}"
 : "${SIGN_PACKAGE:?CONF: SIGN_PACKAGE is required for signjob apps}"
+: "${SIGN_CERT_SHA256:?CONF: SIGN_CERT_SHA256 is required for signjob apps}"
+: "${ALLOWED_PATHS_RE:?CONF: ALLOWED_PATHS_RE is required for signjob apps}"
 : "${AUTOFIX_WORKSPACE:?AUTOFIX_WORKSPACE must be set}"
 [[ "${RELEASE_MODE:-}" == "signjob" ]] || { echo "ERROR: $APP_SLUG is not RELEASE_MODE=signjob" >&2; exit 1; }
 MAIN_BRANCH="${MAIN_BRANCH:-main}"
+RELEASE_ASSET_NAME="${RELEASE_ASSET_NAME:-app-release.apk}"
 VERSION_FILE="${VERSION_FILE:-app/build.gradle.kts}"
 UNSIGNED_APK="${UNSIGNED_APK:-app/build/outputs/apk/release/app-release-unsigned.apk}"
 TB_GRADLE_CMD="${TB_GRADLE_CMD:-./gradlew --no-daemon --stacktrace :app:assembleRelease}"
@@ -72,6 +82,8 @@ hold() {   # reason (mailed, not printed: this log is public)
     log "HELD — not released; the reason is in the mail. A human release clears it."
     result held
 }
+# shellcheck source=../lib/apk-trust.sh
+source "$AGENT_DIR/lib/apk-trust.sh"
 semver_gt() { python3 -c 'import sys; a,b=(tuple(map(int,v.lstrip("v").split("."))) for v in sys.argv[1:3]); sys.exit(0 if a>b else 1)' "$1" "$2"; }
 is_tag() { [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
 
@@ -92,60 +104,125 @@ git checkout --quiet "$MAIN_BRANCH" || die "no $MAIN_BRANCH"
 git reset --quiet --hard "origin/$MAIN_BRANCH" || die "cannot reset to origin/$MAIN_BRANCH"
 
 # ── What is released, what is new ─────────────────────────────────────────────
+BT=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/* 2>/dev/null | sort -V | tail -1)
+AAPT2="${AAPT2:-$BT/aapt2}"
+APKSIGNER="${APKSIGNER:-$BT/apksigner}"
+[[ -x "$AAPT2" && -x "$APKSIGNER" ]] || die "aapt2 / apksigner not found"
+
 last_tag=$(gh release list --repo "$BUGS_REPO" --exclude-drafts --exclude-pre-releases --limit 1 \
     --json tagName -q '.[0].tagName' 2>/dev/null) || die "cannot list releases of $BUGS_REPO"
 is_tag "$last_tag" || die "latest release tag '${last_tag}' is not vX.Y.Z"
-last_commit=$(git rev-parse -q --verify "refs/tags/${last_tag}^{commit}") \
-    || die "$last_tag is released but the tag is not in the code repo"
-head=$(git rev-parse HEAD)
 
+rel_dir=$(mktemp -d)
+gh release download "$last_tag" --repo "$BUGS_REPO" --pattern "$RELEASE_ASSET_NAME" --dir "$rel_dir" >/dev/null 2>&1 \
+    || die "cannot download the APK of $last_tag"
+rel_apk="$rel_dir/$RELEASE_ASSET_NAME"
+rel_cert=$(apk_cert_sha256 "$rel_apk") || die "the APK of $last_tag does not verify"
+[[ "$rel_cert" == "$(norm_sha256 "$SIGN_CERT_SHA256")" ]] || die "the APK of $last_tag is not signed with the pinned certificate"
+rel_badge=$("$AAPT2" dump badging "$rel_apk" 2>/dev/null | head -1)
+[[ "$rel_badge" =~ ^package:\ name=\'([^\']+)\'\ versionCode=\'([0-9]+)\'\ versionName=\'([0-9]+\.[0-9]+\.[0-9]+)\' ]] \
+    || die "cannot read the version of the published APK"
+rel_pkg="${BASH_REMATCH[1]}" rel_code="${BASH_REMATCH[2]}" rel_name="${BASH_REMATCH[3]}"
+[[ "$rel_pkg" == "$SIGN_PACKAGE" ]] || die "the published APK is not $SIGN_PACKAGE"
+[[ "v$rel_name" == "$last_tag" ]] || die "release $last_tag carries version $rel_name"
+base=$(apk_commit "$rel_apk") || die "the published APK does not say which commit it was built from"
+rm -rf "$rel_dir"
+
+head=$(git rev-parse HEAD)
+git cat-file -e "${base}^{commit}" 2>/dev/null \
+    || hold "The commit the released $last_tag was built from is not in the code repo — history was rewritten; release by hand."
+if [[ "$head" == "$base" ]]; then
+    log "main is $last_tag — nothing to release"
+    result nothing
+fi
+git merge-base --is-ancestor "$base" "$head" \
+    || hold "main does not descend from the released $last_tag — someone rewrote history; release by hand."
+
+# The version file: exactly one versionCode and one versionName; may differ from the
+# released one in those two numbers only (a release's own bump commit), nothing else.
+read_version() {   # <file>: "<code> <name>"
+    python3 -I - "$1" <<'PY'
+import re, sys
+s = open(sys.argv[1], encoding="utf-8").read()
+c = re.findall(r'versionCode\s*=\s*(\d+)', s); n = re.findall(r'versionName\s*=\s*"(\d+\.\d+\.\d+)"', s)
+if len(c) != 1 or len(n) != 1: sys.exit(1)
+print(c[0], n[0])
+PY
+}
+version_only() {   # <old file> <new file>: same but for the two numbers, each alone on its line
+    python3 -I - "$1" "$2" <<'PY'
+import re, sys
+def norm(p):
+    s = open(p, encoding="utf-8", newline="").read()
+    s, a = re.subn(r'^([ \t]*versionCode = )\d+$', r'\1#', s, flags=re.M)
+    s, b = re.subn(r'^([ \t]*versionName = ")\d+\.\d+\.\d+"$', r'\1#"', s, flags=re.M)
+    return s if a == 1 and b == 1 else None
+x, y = norm(sys.argv[1]), norm(sys.argv[2])
+sys.exit(0 if x is not None and x == y else 1)
+PY
+}
+old_vf=$(mktemp)
+git show "$base:$VERSION_FILE" > "$old_vf" 2>/dev/null || die "no $VERSION_FILE in the released commit"
+vf_ok=""
+vf_mode() { git ls-tree "$1" -- "$VERSION_FILE" | awk '{print $1}'; }   # a plain file, mode as released
+[[ "$(vf_mode HEAD)" == 100[67][45][45] && "$(vf_mode HEAD)" == "$(vf_mode "$base")" ]] \
+    && version_only "$old_vf" "$VERSION_FILE" && vf_ok=1
+rm -f "$old_vf"
+
+autofix_n=$(git log --format=%s "$base..$head" | grep -c '^autofix: ' || true)
 resume_tag=""
 head_tag=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
 if [[ -n "$head_tag" && "$head_tag" != "$last_tag" ]] && semver_gt "$head_tag" "$last_tag" \
    && ! gh release view "$head_tag" --repo "$BUGS_REPO" >/dev/null 2>&1; then
-    # An earlier run pushed this bump and tag, then signing failed. Build the same
-    # version again; its bump commit must change nothing but the two version lines.
+    # An earlier run pushed this bump and tag, then signing failed. The same version is
+    # built again, after the same checks on everything since the release, bump included.
     resume_tag="$head_tag"
     log "$head_tag was tagged but never published — building it again"
 fi
-
-if [[ "$head" == "$last_commit" ]]; then
-    log "main is $last_tag — nothing to release"
-    result nothing
-fi
-if ! git merge-base --is-ancestor "$last_commit" "$head"; then
-    hold "main does not descend from the released $last_tag — someone rewrote history; release by hand."
-fi
-
-review_end="$head"
-if [[ -n "$resume_tag" ]]; then
-    review_end=$(git rev-parse HEAD^)
-    changed=$(git diff --name-only HEAD^ HEAD)
-    [[ "$changed" == "$VERSION_FILE" ]] || hold "$resume_tag's commit changes more than $VERSION_FILE: $changed"
-    other=$(git diff -U0 HEAD^ HEAD -- "$VERSION_FILE" | grep -E '^[+-][^+-]' | grep -vE '^[+-]\s*version(Code|Name)\s*=' || true)
-    [[ -z "$other" ]] || hold "$resume_tag's commit changes more than the version lines"
-fi
-
-autofix_n=$(git log --format=%s "$last_commit..$review_end" | grep -c '^autofix: ' || true)
-if [[ "$autofix_n" -eq 0 && -z "$resume_tag" ]]; then
+if [[ "$autofix_n" -eq 0 ]]; then
     log "no autofix commit since $last_tag — human changes ship with the owner's own release"
     result nothing
 fi
 log "$autofix_n autofix commit(s) since $last_tag"
 
 # ── Checks on everything that would ship ──────────────────────────────────────
+# --no-renames everywhere: a rename would show only the new name.
+# Every changed file must be a plain file on the allow-list and not a protected path.
+bad_files=$(git diff --raw -z --no-renames "$base" "$head" | VF="$VERSION_FILE" VF_OK="$vf_ok" RE="$ALLOWED_PATHS_RE" python3 -I -c '
+import os, re, sys
+f = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0")
+rx = re.compile(os.environ["RE"])
+for meta, path in zip(f[0::2], f[1::2]):
+    old, new = meta.lstrip(":").split(" ")[:2]
+    show = ascii(path)[1:-1]
+    if path == os.environ["VF"]:
+        if not os.environ["VF_OK"]: print(show + " (more than the version numbers)")
+    elif new not in ("100644", "000000") and new != old: print(f"{show} (file type {new})")
+    elif not rx.fullmatch(path): print(show)
+') || die "cannot list the changed files"
+[[ -z "$bad_files" ]] || hold "Files an automatic release may not change, changed since $last_tag: $(tr '\n' ' ' <<<"$bad_files")"
 if [[ -n "${PROTECTED_PATHS:-}" ]]; then
     # shellcheck disable=SC2086
-    touched=$(git diff --name-only "$last_commit" "$review_end" -- $PROTECTED_PATHS | sort -u | tr '\n' ' ')
+    touched=$(git diff --name-only --no-renames "$base" "$head" -- $PROTECTED_PATHS | grep -vxF "$VERSION_FILE" | sort -u | tr '\n' ' ')
     [[ -z "${touched// /}" ]] || hold "Protected files changed since $last_tag: $touched"
 fi
 
-bad_bin=$(git diff --numstat "$last_commit" "$review_end" | awk -F'\t' '$1=="-" && $2=="-" {print $3}' \
+bad_bin=$(git diff --numstat --no-renames "$base" "$head" | awk -F'\t' '$1=="-" && $2=="-" {print $3}' \
     | grep -vE "$BINARY_OK_RE" || true)
 [[ -z "$bad_bin" ]] || hold "Binary files that cannot be reviewed changed since $last_tag: $(echo "$bad_bin" | tr '\n' ' ')"
 
 diff_file=$(mktemp)
-git diff --no-color --no-ext-diff -M "$last_commit" "$review_end" > "$diff_file"
+# Without the version file: proven above to differ in the two numbers only, and the last
+# release's own bump would read as "unrelated to a bug fix".
+git diff --no-color --no-ext-diff --no-textconv --no-renames "$base" "$head" -- . ":(exclude)$VERSION_FILE" > "$diff_file"
+# Characters that make a line read differently from what it does (bidi overrides,
+# zero-width, tag characters). Ordinary RTL marks and emoji joiners are fine.
+if python3 -I -c '
+import re, sys
+t = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+sys.exit(0 if re.search("^\\+.*[\u202a-\u202e\u2066-\u2069\u200b\u2060\ufeff\U000e0000-\U000e007f]", t, re.M) else 1)' "$diff_file"; then
+    hold "The change since $last_tag contains invisible or text-reversing characters."
+fi
 size=$(wc -c < "$diff_file" | tr -d ' ')
 [[ "$size" -le "$REVIEW_MAX_BYTES" ]] || hold "The change since $last_tag is ${size} bytes, too large to review automatically."
 
@@ -217,23 +294,18 @@ fi
 log "review passed"
 
 # ── Version ───────────────────────────────────────────────────────────────────
-read -r code name < <(python3 - "$VERSION_FILE" <<'PY'
-import re, sys
-s = open(sys.argv[1]).read()
-c = re.findall(r'versionCode\s*=\s*(\d+)', s); n = re.findall(r'versionName\s*=\s*"(\d+\.\d+\.\d+)"', s)
-if len(c) != 1 or len(n) != 1: sys.exit(1)
-print(c[0], n[0])
-PY
-) || die "cannot read exactly one versionCode / versionName in $VERSION_FILE"
-
+read -r code name < <(read_version "$VERSION_FILE") \
+    || die "cannot read exactly one versionCode / versionName in $VERSION_FILE"
+new_name=$(python3 -c 'import sys; a=sys.argv[1].split("."); a[-1]=str(int(a[-1])+1); print(".".join(a))' "$rel_name")
+new_code=$((rel_code + 1))
 if [[ -n "$resume_tag" ]]; then
-    [[ "v$name" == "$resume_tag" ]] || die "$VERSION_FILE says $name but HEAD is tagged $resume_tag"
+    [[ "v$name" == "$resume_tag" && "$name" == "$new_name" && "$code" == "$new_code" ]] \
+        || hold "$resume_tag is not the next version after the released $last_tag — release by hand."
     tag="$resume_tag"
 else
     semver_gt "v$name" "$last_tag" && die "code is already at $name, past the released $last_tag, untagged — release by hand"
-    [[ "v$name" == "$last_tag" ]] || die "code version $name does not match the released $last_tag"
-    new_name=$(python3 -c 'import sys; a=sys.argv[1].split("."); a[-1]=str(int(a[-1])+1); print(".".join(a))' "$name")
-    code=$((code + 1)); name="$new_name"; tag="v$name"
+    [[ "$name" == "$rel_name" && "$code" == "$rel_code" ]] || die "code version $name ($code) does not match the released $rel_name ($rel_code)"
+    code="$new_code"; name="$new_name"; tag="v$name"
     python3 - "$VERSION_FILE" "$code" "$name" <<'PY'
 import re, sys
 p, code, name = sys.argv[1:4]
@@ -242,7 +314,7 @@ s = re.sub(r'(versionCode\s*=\s*)\d+', lambda m: m.group(1) + code, s, count=1)
 s = re.sub(r'(versionName\s*=\s*")\d+\.\d+\.\d+(")', lambda m: m.group(1) + name + m.group(2), s, count=1)
 open(p, "w").write(s)
 PY
-    fixes=$(git log --format=%s "$last_commit..$review_end" | grep -oE '#[0-9]+' | sort -u -t'#' -k2n | paste -sd' ' - || true)
+    fixes=$(git log --format=%s "$base..$head" | grep -oE '#[0-9]+' | sort -u -t'#' -k2n | paste -sd' ' - || true)
     git commit --quiet -m "Release $tag (build $code)" -m "Automatic release of autofix ${fixes:-fixes}, built by the trusted-build job." -- "$VERSION_FILE" \
         || die "cannot commit the version bump"
     git tag "$tag" || die "cannot tag $tag"
@@ -252,7 +324,10 @@ log "building $tag (versionCode $code) unsigned — no tests here: they ran in t
 # ── Build ─────────────────────────────────────────────────────────────────────
 rm -f keystore.properties   # never present in a fresh clone; an unsigned build needs it absent
 build_log=$(mktemp)
-if ! bash -c "$TB_GRADLE_CMD" > "$build_log" 2>&1; then
+# The build needs none of this job's tokens; build plugins should not see them either.
+if ! env -u GH_TOKEN -u GITHUB_TOKEN -u APP_REPO_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY \
+         -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+         bash -c "$TB_GRADLE_CMD" > "$build_log" 2>&1; then
     tail -40 "$build_log" > "$(dirname "$STAGE")/build-tail.txt"
     rm -f "$build_log"
     die "release build failed (tail mailed)"
@@ -260,11 +335,13 @@ fi
 rm -f "$build_log"
 [[ -f "$UNSIGNED_APK" ]] || die "no $UNSIGNED_APK after the build"
 
-AAPT2="${AAPT2:-$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)}"
-[[ -x "$AAPT2" ]] || die "aapt2 not found"
 badge=$("$AAPT2" dump badging "$UNSIGNED_APK" 2>/dev/null | head -1)
 [[ "$badge" == *"name='${SIGN_PACKAGE}' versionCode='${code}' versionName='${name}'"* ]] \
     || die "built APK is not ${SIGN_PACKAGE} ${code}/${name}: $badge"
+# The next automatic release starts its checks from this record.
+[[ "$(apk_commit "$UNSIGNED_APK" || true)" == "$(git rev-parse HEAD)" ]] \
+    || die "the built APK does not record the commit it was built from"
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] || die "the build changed tracked files"
 
 # ── Publish the code, then stage ──────────────────────────────────────────────
 if [[ -z "$resume_tag" ]]; then
@@ -281,7 +358,9 @@ import json, sys
 p, tag, name, code, commit, prev = sys.argv[1:7]
 json.dump({"tag": tag, "versionName": name, "versionCode": int(code), "commit": commit, "previous": prev}, open(p, "w"))
 PY
-fixes=$(git log --format=%s "$last_commit..$review_end" | grep -oE '#[0-9]+' | sort -u -t'#' -k2n | paste -sd' ' - || true)
+fixes=$(git log --format=%s "$base..$head" | grep -oE '#[0-9]+' | sort -u -t'#' -k2n | paste -sd' ' - || true)
 printf 'Automatic fix release.\n\n- Fixed: %s\n' "${fixes:-reported bugs}" > "$STAGE/notes.md"
+stage_hash=$(stage_sha256 "$STAGE") || die "cannot hash the stage"
+[[ -n "${GITHUB_OUTPUT:-}" ]] && echo "stage_sha256=$stage_hash" >> "$GITHUB_OUTPUT"
 log "staged $tag for signing"
 result staged

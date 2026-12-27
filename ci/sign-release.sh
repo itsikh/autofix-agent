@@ -10,13 +10,14 @@ set -uo pipefail
 # aapt2, zipalign and apksigner from the preinstalled SDK, and gh.
 #
 # Input: the stage directory ci/trusted-build.sh wrote (app-release-unsigned.apk,
-# meta.json, notes.md). Checks before the key is even decoded: the tag and version
+# meta.json, notes.md) and STAGE_SHA256, the hash that job reported through its job
+# output: an artifact any other job of the run uploaded is refused. Checks before the key is even decoded: the tag and version
 # are well formed and newer than the latest release, the APK is SIGN_PACKAGE at
 # exactly that version. After signing: exactly one signer, whose certificate
 # SHA-256 equals the pinned SIGN_CERT_SHA256 (a wrong secret can never publish).
 #
 # Usage:
-#   KEYSTORE_BASE64=… KEYSTORE_PROPERTIES=… GH_TOKEN=… ci/sign-release.sh apps/calcvault.conf <stage-dir>
+#   STAGE_SHA256=… KEYSTORE_BASE64=… KEYSTORE_PROPERTIES=… GH_TOKEN=… ci/sign-release.sh apps/calcvault.conf <stage-dir>
 #
 # Test hooks: APKSIGNER, AAPT2, ZIPALIGN.
 ###############################################################################
@@ -50,6 +51,11 @@ IN="$STAGE/app-release-unsigned.apk"
 [[ -f "$IN" && -f "$STAGE/meta.json" && -f "$STAGE/notes.md" ]] || die "incomplete stage in $STAGE"
 
 # ── Checks before the key exists on this machine ─────────────────────────────
+# shellcheck source=../lib/apk-trust.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/apk-trust.sh"
+[[ "${STAGE_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] || die "no STAGE_SHA256 from the trusted-build job"
+[[ "$(stage_sha256 "$STAGE")" == "$STAGE_SHA256" ]] \
+    || die "the stage is not the one the trusted-build job made — refusing to sign"
 read -r tag name code < <(python3 - "$STAGE/meta.json" <<'PY'
 import json, re, sys
 m = json.load(open(sys.argv[1]))
@@ -111,12 +117,9 @@ OUT="$WORK/$RELEASE_ASSET_NAME"
     --out "$OUT" "$ALIGNED" >/dev/null 2>&1 || { rm -rf "$KS"; die "apksigner sign failed"; }
 rm -rf "$KS"   # the key is gone before anything is published
 
-certs=$("$APKSIGNER" verify --print-certs "$OUT" 2>/dev/null) || die "apksigner verify failed"
-signers=$(grep -cE '^Signer #[0-9]+ certificate SHA-256 digest:' <<<"$certs" || true)
-digest=$(grep -E '^Signer #1 certificate SHA-256 digest:' <<<"$certs" | awk '{print $NF}' | tr 'A-F' 'a-f' | tr -d ':')
-want=$(tr 'A-F' 'a-f' <<<"$SIGN_CERT_SHA256" | tr -d ': ')
-[[ "$signers" == "1" && -n "$digest" && "$digest" == "$want" ]] \
-    || die "signed APK's certificate is not the pinned one (signers=$signers) — wrong secret?"
+cert=$(apk_cert_sha256 "$OUT") || die "the signed APK does not verify with exactly one certificate"
+[[ "$cert" == "$(norm_sha256 "$SIGN_CERT_SHA256")" ]] \
+    || die "signed APK's certificate is not the pinned one — wrong secret?"
 log "signed $tag; certificate matches the pinned SHA-256"
 
 # ── Publish ───────────────────────────────────────────────────────────────────
