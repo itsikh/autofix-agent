@@ -362,5 +362,24 @@ fixes=$(git log --format=%s "$base..$head" | grep -oE '#[0-9]+' | sort -u -t'#' 
 printf 'Automatic fix release.\n\n- Fixed: %s\n' "${fixes:-reported bugs}" > "$STAGE/notes.md"
 stage_hash=$(stage_sha256 "$STAGE") || die "cannot hash the stage"
 [[ -n "${GITHUB_OUTPUT:-}" ]] && echo "stage_sha256=$stage_hash" >> "$GITHUB_OUTPUT"
+# For the person who approves the signing (environment <app>-signing, required reviewer).
+# summary.md goes to the run's page, which is PUBLIC: version, issue numbers and counts only.
+# changed-files.txt (the file names) is mailed, never printed.
+files_n=$(git diff --no-renames --name-only "$base" "$head" | wc -l | tr -d ' ')
+git diff --no-renames --name-only "$base" "$head" > "$(dirname "$HELD_FILE")/changed-files.txt" || true
+{
+    echo "### Release waiting for approval: ${APP_SLUG} ${tag}"
+    echo
+    echo "| | |"
+    echo "|---|---|"
+    echo "| Version | ${name} (versionCode ${code}) |"
+    echo "| Previous release | ${last_tag} |"
+    echo "| Issues fixed | ${fixes:-none named} |"
+    echo "| Autofix commits | ${autofix_n} |"
+    echo "| Files changed | ${files_n} (names are in the mail) |"
+    echo "| Checks | allowed paths only, no protected path, AI review passed, unsigned build ok |"
+    echo
+    echo "Approving the ${APP_SLUG}-signing environment signs exactly this build and publishes it."
+} > "$(dirname "$HELD_FILE")/summary.md" || true
 log "staged $tag for signing"
 result staged

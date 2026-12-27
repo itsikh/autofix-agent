@@ -812,6 +812,13 @@ jobs:
           echo "app=$APP" >> "$GITHUB_OUTPUT"
           echo "stage_sha256=$HASH" >> "$GITHUB_OUTPUT"
 
+      # What the reviewer of the <app>-signing environment approves. Public page: version,
+      # issue numbers and counts only (ci/trusted-build.sh); the file names go in the mail.
+      - name: Summary for the reviewer
+        if: steps.build.outputs.result == 'staged'
+        run: |
+          [ -f "$RUNNER_TEMP/tb/summary.md" ] && cat "$RUNNER_TEMP/tb/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+
       - name: Email digest
         if: always() && steps.build.outputs.result != 'nothing'
         env:
@@ -823,7 +830,7 @@ jobs:
           AUTOFIX_MAIL_PASS: ${{ secrets.AUTOFIX_MAIL_PASS }}
         run: |
           case "${RESULT:-}" in
-            staged)   verdict="checked and built; signing next" ;;
+            staged)   verdict="checked and built; WAITING FOR YOUR APPROVAL to sign" ;;
             held)     verdict="release HELD — needs you" ;;
             deferred) verdict="release deferred (Claude out of quota)" ;;
             *)        verdict="trusted build FAILED" ;;
@@ -833,6 +840,7 @@ jobs:
             echo
             grep -E '^\[trusted-build\] ' "$RUNNER_TEMP/logs/${APP}-trusted.log" 2>/dev/null || true
             [ -f "$RUNNER_TEMP/tb/held-reason.txt" ] && { echo; echo "Why:"; cat "$RUNNER_TEMP/tb/held-reason.txt"; }
+            [ -f "$RUNNER_TEMP/tb/changed-files.txt" ] && { echo; echo "Changed files:"; cat "$RUNNER_TEMP/tb/changed-files.txt"; }
             [ -f "$RUNNER_TEMP/tb/build-tail.txt" ] && { echo; echo "Build output (tail):"; cat "$RUNNER_TEMP/tb/build-tail.txt"; }
             echo
             echo "Full run: ${RUN_URL}"
