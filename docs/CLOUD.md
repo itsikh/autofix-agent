@@ -133,7 +133,9 @@ sensitive is committed to this repo.
 | `CLAUDE_CODE_OAUTH_TOKEN` | yes* | Claude auth via your **subscription**. Generate with `claude setup-token`. |
 | `ANTHROPIC_API_KEY` | alt* | Use *instead* of the above to bill per-token through the API. |
 | `APP_REPO_TOKEN` | yes | Fine-grained PAT for the app repos: **Contents** read+write, **Issues** read+write. |
-| `BITBUCKET_SSH_KEY` | yes | Private ed25519 key for the Bitbucket-only apps (`calcvault`, `cash`, `mychef`, `sosblocker`). |
+| `<APP>_BITBUCKET_TOKEN` | per app | Bitbucket access token for that app's one repository — see [Per-app credentials](#per-app-credentials). |
+| `SCAN_TOKEN` | no | Read-only GitHub token over all app repos, for finding work. |
+| `BITBUCKET_SSH_KEY` | old | Shared Bitbucket key, used only by apps without a token of their own. Delete once all have one. |
 | `<APP>_KEYSTORE_BASE64` | per app | That app's release signing keystore, base64. Without it the app is fixed but **not released** here. |
 | `<APP>_KEYSTORE_PROPERTIES` | per app | The matching `keystore.properties` (store/key passwords). `storeFile` is rewritten to the runner's path. |
 | `AUTOFIX_MAIL_TO` | no | Recipient for run digests. Unset means no email; runs are unaffected. |
@@ -168,7 +170,9 @@ exists for — a filed bug becoming an installable version without a human.
   token in a remote URL.
 - **`persist-credentials: false`** on checkout, so no token is left behind.
 - **Least privilege:** the workflow's `GITHUB_TOKEN` is `contents: read`.
-- **SSH key** is written under `umask 077`, `chmod 600`, with `bitbucket.org`
+- **Bitbucket tokens** open one repository each and, like `APP_REPO_TOKEN`, are read
+  from the environment and never written to disk.
+- **SSH key** (old) is written under `umask 077`, `chmod 600`, with `bitbucket.org`
   pinned via `ssh-keyscan`.
 
 - **Freebuff credentials** are written under `umask 077` to
@@ -353,11 +357,6 @@ until the reset, with no harm to the issues.
 ```bash
 # 1. Claude subscription token
 claude setup-token          # paste result into CLAUDE_CODE_OAUTH_TOKEN
-
-# 2. Bitbucket key — reuse the one setup-cloud.sh makes, or:
-ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_bitbucket -N "" -C "autofix-ci"
-cat ~/.ssh/id_ed25519_bitbucket        # → BITBUCKET_SSH_KEY (private key)
-cat ~/.ssh/id_ed25519_bitbucket.pub    # → add to Bitbucket → Personal settings → SSH keys
 ```
 
 For `APP_REPO_TOKEN`: github.com/settings/personal-access-tokens → fine-grained
@@ -368,8 +367,28 @@ Add each with:
 ```bash
 gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo itsikh/autofix-agent
 gh secret set APP_REPO_TOKEN          --repo itsikh/autofix-agent
-gh secret set BITBUCKET_SSH_KEY       --repo itsikh/autofix-agent < ~/.ssh/id_ed25519_bitbucket
 ```
+
+### Per-app credentials
+
+```bash
+bash scripts/setup-app-tokens.sh
+```
+
+It asks for each token that is still missing, checks it and stores it:
+
+- one Bitbucket **repository access token** per app with code on Bitbucket (Repositories:
+  read + write) as `<APP>_BITBUCKET_TOKEN`; Calc Vault's goes into the environment
+  `calcvault-code`, where no other app's job can read it;
+- Calc Vault's own GitHub token (`calc-vault` only) as `APP_REPO_TOKEN` in
+  `calcvault-code` and `calcvault-signing`;
+- the read-only `SCAN_TOKEN`.
+
+`ci/git-auth.sh` sets git up from them. An app without a token uses the shared
+`BITBUCKET_SSH_KEY`; when that is gone too, an app whose main code is on GitHub skips its
+Bitbucket copy with a warning. After any change run the **access-check** workflow: it says
+for each app whether its credentials open what they should and nothing more. The shared
+`APP_REPO_TOKEN` must not include `calc-vault`, `calc-vault-desktop` or `autofix-agent`.
 
 Per-app signing material, so the cloud run can publish a release rather than
 stopping at "pushed" (`storeFile` is rewritten to the runner's path at clone
@@ -487,20 +506,12 @@ Setup (once per signjob app):
    calcvault's `fix` and `trusted-build` jobs in the environment `calcvault-code`
    (GitHub creates it empty on first use); a secret there replaces the repository
    secret of the same name.
-   a. Bitbucket: the shared SSH key belongs to an account, so it opens every repo that
-      account can write. Create a second Bitbucket user with write access to
-      calc-vault only, and put its private key in `calcvault-code` as
-      `BITBUCKET_SSH_KEY`. The shared key must then belong to a user that cannot
-      write calc-vault (a third user with only the other apps' repos).
-   b. GitHub: a fine-grained token for `itsikh/calc-vault` only (Issues and Contents:
-      read and write) in `calcvault-code` **and** `calcvault-signing` as
-      `APP_REPO_TOKEN`. Add a read-only token (Issues, Contents, Metadata) over all
-      app repos as the repository secret `SCAN_TOKEN`; then take calc-vault out of
-      the shared `APP_REPO_TOKEN`.
+   a. `bash scripts/setup-app-tokens.sh` ([Per-app credentials](#per-app-credentials)).
+   b. Take calc-vault out of the shared `APP_REPO_TOKEN` and delete `BITBUCKET_SSH_KEY`.
    c. No token in this repository may have write access to `itsikh/autofix-agent`:
       whoever can push to its `main` can change the workflow and reach the key.
-6. Branch rules worth having: `itsikh/autofix-agent` main: no force pushes, no
-   deletion. Bitbucket calc-vault: no history rewrite on `main`.
+6. Branch rules: `itsikh/autofix-agent` main has no force pushes and no deletion, and
+   `calcvault-code` accepts only `main`. Worth having: Bitbucket calc-vault: no history rewrite on `main`.
 
 Tools are pinned: actions by commit, the Claude CLI by version and integrity hash
 (`ci/claude/package-lock.json`, installed by `ci/install-claude.sh`).

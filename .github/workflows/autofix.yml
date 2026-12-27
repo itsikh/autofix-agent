@@ -24,8 +24,10 @@ name: autofix
 #                            Omit and set ANTHROPIC_API_KEY instead to bill per-token.
 #   APP_REPO_TOKEN           Fine-grained PAT scoped to the app repos, with
 #                            Contents: read+write and Issues: read+write.
-#   BITBUCKET_SSH_KEY        Private SSH key (ed25519) for the Bitbucket-only
-#                            repos: calcvault, mychef, sosblocker.
+#   <APP>_BITBUCKET_TOKEN    Bitbucket access token for that app's one repository
+#                            (docs/CLOUD.md#per-app-credentials). Calc Vault's is in
+#                            the environment calcvault-code, not here.
+#   BITBUCKET_SSH_KEY        Old shared key, used by apps without a token of their own.
 #   <APP>_KEYSTORE_BASE64    Per-app release signing keystore, base64. Optional:
 #   <APP>_KEYSTORE_PROPERTIES  an app without both keeps RELEASE_MODE=none and is
 #                            reported by ci/release-drift.sh instead of released.
@@ -157,7 +159,7 @@ jobs:
     if: needs.scan.outputs.count != '0'
     runs-on: ubuntu-latest
     # Secrets of this environment replace the repository's of the same name: calcvault's
-    # own BITBUCKET_SSH_KEY and APP_REPO_TOKEN, which no other app's job can then read
+    # own CALCVAULT_BITBUCKET_TOKEN and APP_REPO_TOKEN, which no other app's job can then read
     # (docs/CLOUD.md#signjob-releases). Not set up yet = the shared ones are used.
     environment: ${{ matrix.app == 'calcvault' && 'calcvault-code' || '' }}
     # Was 90, which covered a fix and a debug build. A run now also verifies a
@@ -261,51 +263,11 @@ jobs:
 
       - name: Configure git identity and credentials
         env:
-          APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
-        run: |
-          git config --global user.name  'autofix-agent'
-          git config --global user.email 'autofix-agent@users.noreply.github.com'
-          # The helper reads the token from the environment at push time. It is
-          # never written into .git/config nor baked into a remote URL, either of
-          # which could leak it through logs or a pushed config.
-          git config --global credential.helper \
-            '!f() { echo username=x-access-token; echo "password=${APP_REPO_TOKEN}"; }; f'
-
-      - name: Configure Bitbucket SSH
-        env:
+          # This app's own Bitbucket token; the shared key only while it has none.
+          # docs/CLOUD.md#per-app-credentials
+          BITBUCKET_TOKEN: ${{ secrets[format('{0}_BITBUCKET_TOKEN', matrix.app)] }}
           BITBUCKET_SSH_KEY: ${{ secrets.BITBUCKET_SSH_KEY }}
-        run: |
-          if [ -z "${BITBUCKET_SSH_KEY:-}" ]; then
-            echo "No BITBUCKET_SSH_KEY set — Bitbucket-only apps will fail to clone."
-            exit 0
-          fi
-          umask 077
-          mkdir -p ~/.ssh
-          # printf, not echo: preserves the key's newlines without interpreting
-          # escapes. Written under umask 077 so it is never world-readable.
-          printf '%s\n' "$BITBUCKET_SSH_KEY" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          # Bitbucket moved SSH to ssh.bitbucket.org (12 Nov 2026) with the same host keys.
-          # Redirect the old name there, so every git@bitbucket.org URL in apps/*.conf keeps
-          # working, and record the keys under the name ssh checks (HostKeyAlias).
-          printf 'Host bitbucket.org\n    HostName ssh.bitbucket.org\n    HostKeyAlias bitbucket.org\n' >> ~/.ssh/config
-          chmod 600 ~/.ssh/config
-          ssh-keyscan -t rsa,ed25519 ssh.bitbucket.org 2>/dev/null | sed 's/^ssh\.bitbucket\.org/bitbucket.org/' >> ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
-          # Prove the key actually authenticates. Without this, a bad key only
-          # surfaces later as a silent mirror-push failure. Non-fatal: apps
-          # hosted entirely on GitHub do not need Bitbucket at all.
-          auth_out=$(ssh -o BatchMode=yes -T git@bitbucket.org 2>&1 || true)
-          # Bitbucket answers "authenticated via ssh key."; older/other accounts
-          # get "logged in as <user>". Accept either — matching only one of them
-          # reports a working key as broken.
-          if printf '%s' "$auth_out" | grep -qE "authenticated via ssh key|logged in as"; then
-            echo "Bitbucket SSH auth: OK"
-          else
-            echo "::warning::Bitbucket SSH auth FAILED — mirror pushes and Bitbucket-only clones will not work"
-            echo "ssh said: $auth_out"
-            echo "key fingerprint: $(ssh-keygen -lf ~/.ssh/id_ed25519 2>&1 || echo unreadable)"
-          fi
+        run: bash ci/git-auth.sh
 
       - name: Install signing keystore
         env:
@@ -370,6 +332,7 @@ jobs:
 
       - name: Clone app repo
         env:
+          BITBUCKET_TOKEN: ${{ secrets[format('{0}_BITBUCKET_TOKEN', matrix.app)] }}
           APP: ${{ matrix.app }}
           # Private app repos (mylock, calc-vault, CallAuditer, mychef-releases)
           # clone over HTTPS and need the credential helper to find this token.
@@ -379,6 +342,7 @@ jobs:
       - name: Run autofix
         id: run
         env:
+          BITBUCKET_TOKEN: ${{ secrets[format('{0}_BITBUCKET_TOKEN', matrix.app)] }}
           GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
           APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -613,32 +577,11 @@ jobs:
 
       - name: Configure git identity and credentials
         env:
-          APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
-        run: |
-          git config --global user.name  'autofix-agent'
-          git config --global user.email 'autofix-agent@users.noreply.github.com'
-          git config --global credential.helper \
-            '!f() { echo username=x-access-token; echo "password=${APP_REPO_TOKEN}"; }; f'
-
-      - name: Configure Bitbucket SSH
-        env:
+          # This app's own Bitbucket token; the shared key only while it has none.
+          # docs/CLOUD.md#per-app-credentials
+          BITBUCKET_TOKEN: ${{ secrets[format('{0}_BITBUCKET_TOKEN', matrix.app)] }}
           BITBUCKET_SSH_KEY: ${{ secrets.BITBUCKET_SSH_KEY }}
-        run: |
-          if [ -z "${BITBUCKET_SSH_KEY:-}" ]; then
-            echo "No BITBUCKET_SSH_KEY set — Bitbucket-only apps will fail to clone."
-            exit 0
-          fi
-          umask 077
-          mkdir -p ~/.ssh
-          printf '%s\n' "$BITBUCKET_SSH_KEY" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          # Bitbucket moved SSH to ssh.bitbucket.org (12 Nov 2026) with the same host keys.
-          # Redirect the old name there, so every git@bitbucket.org URL in apps/*.conf keeps
-          # working, and record the keys under the name ssh checks (HostKeyAlias).
-          printf 'Host bitbucket.org\n    HostName ssh.bitbucket.org\n    HostKeyAlias bitbucket.org\n' >> ~/.ssh/config
-          chmod 600 ~/.ssh/config
-          ssh-keyscan -t rsa,ed25519 ssh.bitbucket.org 2>/dev/null | sed 's/^ssh\.bitbucket\.org/bitbucket.org/' >> ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
+        run: bash ci/git-auth.sh
 
       - name: Install signing keystore
         env:
@@ -680,6 +623,7 @@ jobs:
 
       - name: Clone app repo
         env:
+          BITBUCKET_TOKEN: ${{ secrets[format('{0}_BITBUCKET_TOKEN', matrix.app)] }}
           APP: ${{ matrix.app }}
           APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
         run: bash ci/clone-app.sh "apps/${APP}.conf"
@@ -700,6 +644,7 @@ jobs:
       - name: Publish the release
         id: publish
         env:
+          BITBUCKET_TOKEN: ${{ secrets[format('{0}_BITBUCKET_TOKEN', matrix.app)] }}
           GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
           APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -783,7 +728,7 @@ jobs:
       && needs.scan.outputs.sign_apps != ''
     runs-on: ubuntu-latest
     # Secrets of this environment replace the repository's of the same name: calcvault's
-    # own BITBUCKET_SSH_KEY and APP_REPO_TOKEN, which no other app's job can then read
+    # own CALCVAULT_BITBUCKET_TOKEN and APP_REPO_TOKEN, which no other app's job can then read
     # (docs/CLOUD.md#signjob-releases). Not set up yet = the shared ones are used.
     environment: ${{ matrix.app }}-code
     # What the sign job acts on. With several signjob apps the last one staged wins; the
@@ -822,23 +767,18 @@ jobs:
       - name: Install Claude CLI
         run: bash ci/install-claude.sh
 
-      - name: Configure git identity and Bitbucket SSH
+      - name: Configure git identity and credentials
         env:
+          # This app's own Bitbucket token; the shared key only while it has none.
+          # docs/CLOUD.md#per-app-credentials
+          BITBUCKET_TOKEN: ${{ secrets[format('{0}_BITBUCKET_TOKEN', matrix.app)] }}
           BITBUCKET_SSH_KEY: ${{ secrets.BITBUCKET_SSH_KEY }}
-        run: |
-          git config --global user.name  'autofix-agent'
-          git config --global user.email 'autofix-agent@users.noreply.github.com'
-          [ -n "${BITBUCKET_SSH_KEY:-}" ] || { echo "::error::BITBUCKET_SSH_KEY is not set"; exit 1; }
-          umask 077
-          mkdir -p ~/.ssh
-          printf '%s\n' "$BITBUCKET_SSH_KEY" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          printf 'Host bitbucket.org\n    HostName ssh.bitbucket.org\n    HostKeyAlias bitbucket.org\n' >> ~/.ssh/config
-          ssh-keyscan -t rsa,ed25519 ssh.bitbucket.org 2>/dev/null | sed 's/^ssh\.bitbucket\.org/bitbucket.org/' >> ~/.ssh/known_hosts
+        run: bash ci/git-auth.sh
 
       - name: Check, bump and build unsigned
         id: build
         env:
+          BITBUCKET_TOKEN: ${{ secrets[format('{0}_BITBUCKET_TOKEN', matrix.app)] }}
           GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

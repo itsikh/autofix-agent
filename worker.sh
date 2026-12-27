@@ -638,7 +638,7 @@ is_env_build_failure() {
 # no git credential helper and no SSH. Set once WORK_TMP is known (gated_env_init).
 GATED_ENV=()
 gated_env_init() {
-    GATED_ENV=(env -u GH_TOKEN -u GITHUB_TOKEN -u APP_REPO_TOKEN GH_CONFIG_DIR="$WORK_TMP/gh-empty"
+    GATED_ENV=(env -u GH_TOKEN -u GITHUB_TOKEN -u APP_REPO_TOKEN -u BITBUCKET_TOKEN GH_CONFIG_DIR="$WORK_TMP/gh-empty"
                GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false SSH_ASKPASS=/usr/bin/false
                GIT_SSH_COMMAND=/usr/bin/false
                GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=)

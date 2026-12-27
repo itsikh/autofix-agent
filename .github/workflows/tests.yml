@@ -33,3 +33,5 @@ jobs:
         run: bash tests/test-verify-keystore.sh
       - name: test-signjob
         run: bash tests/test-signjob.sh
+      - name: test-git-auth
+        run: bash tests/test-git-auth.sh
