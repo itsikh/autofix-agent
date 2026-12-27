@@ -13,8 +13,7 @@ set -uo pipefail
 # procedure both keep GitHub and Bitbucket in sync exactly as on the Mac).
 #
 # Credentials are never passed on the command line or written into .git/config:
-# HTTPS uses the global credential helper configured by the workflow, and SSH
-# uses the key the workflow installed at ~/.ssh/.
+# ci/git-auth.sh sets git up to read the tokens from the environment.
 ###############################################################################
 
 CONF_FILE="${1:?usage: clone-app.sh <apps/*.conf>}"
@@ -45,6 +44,14 @@ else
     # which a shallow history cannot support reliably.
     log "cloning $CODE_REPO"
     git clone "$CODE_REPO" "$DEST" || exit 1
+fi
+
+# A Bitbucket second copy without Bitbucket credentials: leave the remote out, or every
+# push (worker.sh, /release) would fail on it.
+if [[ "${CODE_REPO_MIRROR:-}" == *bitbucket.org* && -n "${GITHUB_ACTIONS:-}" \
+      && -z "${BITBUCKET_TOKEN:-}" && ! -s "$HOME/.ssh/id_ed25519" ]]; then
+    echo "::warning::[$APP_SLUG] no Bitbucket token — the copy on Bitbucket will not be updated"
+    CODE_REPO_MIRROR=""
 fi
 
 if [[ -n "${CODE_REPO_MIRROR:-}" ]]; then

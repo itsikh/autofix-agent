@@ -276,7 +276,7 @@ log "reviewing the change since $last_tag (${size} bytes) with a tool-less Claud
 review_dir=$(mktemp -d)   # empty: no CLAUDE.md, no project settings, nothing to read
 review_out=$(mktemp)
 rv_exit=0
-( cd "$review_dir" && "$AUTOFIX_CLAUDE_BIN" -p --tools "" --strict-mcp-config \
+( cd "$review_dir" && env -u GH_TOKEN -u BITBUCKET_TOKEN "$AUTOFIX_CLAUDE_BIN" -p --tools "" --strict-mcp-config \
       --no-session-persistence < "$prompt_file" ) > "$review_out" 2>&1 || rv_exit=$?
 rm -rf "$prompt_file" "$review_dir"
 if [[ $rv_exit -ne 0 ]] && reason=$(claude_limit_reason "$(tail -c 3000 "$review_out")"); then
@@ -325,7 +325,7 @@ log "building $tag (versionCode $code) unsigned — no tests here: they ran in t
 rm -f keystore.properties   # never present in a fresh clone; an unsigned build needs it absent
 build_log=$(mktemp)
 # The build needs none of this job's tokens; build plugins should not see them either.
-if ! env -u GH_TOKEN -u GITHUB_TOKEN -u APP_REPO_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY \
+if ! env -u GH_TOKEN -u GITHUB_TOKEN -u APP_REPO_TOKEN -u BITBUCKET_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY \
          -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
          bash -c "$TB_GRADLE_CMD" > "$build_log" 2>&1; then
     tail -40 "$build_log" > "$(dirname "$STAGE")/build-tail.txt"

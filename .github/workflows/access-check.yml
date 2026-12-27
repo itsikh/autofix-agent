@@ -1,0 +1,34 @@
+# Manual check of which repositories each app's credentials open. Pushes nothing and runs
+# no app code. Same rules as autofix.yml: this repository is public, so no pull_request
+# trigger, secrets through env: only, and the output is a list of OK / MISSING / TOO WIDE.
+name: access-check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Access of ${{ matrix.app }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ matrix.app == 'calcvault' && 'calcvault-code' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [anova, buddy, calcvault, callguard, cash, finnencer, medreminder, mychef, mylock, myradio, posture, sosblocker, wakecast]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check
+        env:
+          APP: ${{ matrix.app }}
+          APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+          BITBUCKET_TOKEN: ${{ secrets[format('{0}_BITBUCKET_TOKEN', matrix.app)] }}
+          BITBUCKET_SSH_KEY: ${{ secrets.BITBUCKET_SSH_KEY }}
+        run: |
+          bash ci/git-auth.sh
+          bash ci/check-access.sh "apps/${APP}.conf"
